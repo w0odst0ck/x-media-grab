@@ -117,3 +117,17 @@ test('formatAgo uses relative buckets', () => {
   assert.equal(formatAgo(0, 3 * 24 * 60 * 60 * 1000), '3 d ago');
   assert.equal(formatAgo(2_000, 1_000), 'Just now');
 });
+
+test('folder matching is segment-based, not a substring', () => {
+  const records = [
+    { filename: '/u/Downloads/x-media/A.jpg', fileSize: 100, endTime: '2026-12-02T00:00:00Z' },
+    { filename: '/u/Downloads/x-media2/B.jpg', fileSize: 100, endTime: '2026-12-02T00:00:00Z' },
+    { filename: '/u/Downloads/backup-x-media/C.jpg', fileSize: 100, endTime: '2026-12-02T00:00:00Z' },
+    { filename: '/u/Downloads/x-media/sub/D.jpg', fileSize: 100, endTime: '2026-12-02T00:00:00Z' },
+  ];
+
+  const list = toDisplayList(records, 'x-media/', 10);
+  const names = list.map((r) => r.basename).sort();
+
+  assert.deepEqual(names, ['A.jpg', 'D.jpg']);
+});

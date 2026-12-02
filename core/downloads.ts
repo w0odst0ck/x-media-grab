@@ -24,7 +24,7 @@ export function toDisplayList(
   dir: string,
   limit: number,
 ): DownloadRecord[] {
-  const folder = toSlashes(dir);
+  const folder = toSlashes(dir).replace(/^\/+|\/+$/g, '');
   const cap = Number.isNaN(limit) ? 0 : Math.max(0, Math.floor(limit));
 
   const out: DownloadRecord[] = [];
@@ -32,7 +32,9 @@ export function toDisplayList(
     if (typeof record?.filename !== 'string') continue;
 
     const path = toSlashes(record.filename);
-    if (!path.includes(folder)) continue;
+    // A folder must appear as a path segment, so x-media2 does not match x-media.
+    const inside = folder === '' ? true : path.split('/').includes(folder);
+    if (!inside) continue;
 
     const segments = path.split('/');
     const basename = segments[segments.length - 1] ?? '';

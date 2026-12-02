@@ -34,7 +34,6 @@ import {
 import type { QueueState } from '../core/types.ts';
 import { isEnabled, loadSettings, loadState, saveSettings, saveState, setEnabled } from '../lib/storage.ts';
 import { downloaderFor } from '../sources/index.ts';
-import { matchMedia } from '../sources/x/index.ts';
 
 let chain: Promise<unknown> = Promise.resolve();
 
@@ -274,12 +273,6 @@ async function downloadOne(): Promise<void> {
   } catch (error) {
     await applyFailure(item.id, error instanceof Error ? error.message : 'url normalization failed');
     return;
-  }
-
-  // A fallback match means the media URL uses a twimg.com CDN host other than
-  // pbs.twimg.com. It downloads transparently, so no user notice is needed.
-  if (matchMedia(finalUrl) === 'fallback') {
-    // Fallback tier: the same URL and filename guards apply as on the primary.
   }
 
   const settings = await loadSettings();
