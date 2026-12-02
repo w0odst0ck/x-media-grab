@@ -23,16 +23,6 @@ The extension icon appears in your toolbar. Pin it to keep it visible.
 > unpacked is the only way to install an extension that is not in the Chrome Web
 > Store.
 
-### From source
-
-```bash
-npm install
-npm run build      # output in .output/chrome-mv3
-npm run zip        # packaged zip next to the output folder
-```
-
-Then load `.output/chrome-mv3` the same way as above.
-
 ---
 
 ## Use it
