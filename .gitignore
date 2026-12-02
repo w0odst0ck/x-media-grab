@@ -3,3 +3,10 @@ node_modules/
 .wxt/
 stats.html
 *.log
+
+# Author-only working notes (not part of the product)
+notes/
+*.notes.md
+DRAFT*
+TODO*
+_scratch/
