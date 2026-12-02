@@ -68,4 +68,4 @@ history is public.
 
 ## Contact
 
-Open an issue at https://github.com/w0odst0ck/BriefNexus/issues
+Open an issue at https://github.com/w0odst0ck/x-media-grab/issues

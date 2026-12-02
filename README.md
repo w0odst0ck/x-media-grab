@@ -10,7 +10,8 @@ Like posts as you normally would. The images come to you.
 
 ### From a release (recommended)
 
-1. Download `x-media-grab-vX.Y.Z.zip` from the [releases page](https://github.com/w0odst0ck/BriefNexus/releases).
+1. Download `x-media-grab-X.Y.Z-chrome.zip` from the
+   [releases page](https://github.com/w0odst0ck/x-media-grab/releases).
 2. Unzip it somewhere permanent — the browser reads the folder on every start, so do not delete it.
 3. Open `chrome://extensions` in Chrome.
 4. Turn on **Developer mode** (top right).
@@ -25,13 +26,12 @@ The extension icon appears in your toolbar. Pin it to keep it visible.
 ### From source
 
 ```bash
-cd extension
 npm install
-npm run build      # output in extension/.output/chrome-mv3
+npm run build      # output in .output/chrome-mv3
 npm run zip        # packaged zip next to the output folder
 ```
 
-Then load `extension/.output/chrome-mv3` the same way as above.
+Then load `.output/chrome-mv3` the same way as above.
 
 ---
 
@@ -135,4 +135,4 @@ to notice.
 
 ## Licence
 
-MIT, same as the rest of this repository.
+MIT. See [LICENSE](LICENSE).
