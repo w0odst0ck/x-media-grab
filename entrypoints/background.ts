@@ -8,11 +8,13 @@ import {
   JITTER_MAX_MS,
   JITTER_MIN_MS,
   MAX_FAILURE_STREAK,
+  MAX_SEEN_SIZE,
   FAILED_TTL_MS,
   SWEEP_RETRY_MS,
   TICK_MINUTES,
   type Msg,
 } from '../core/constants.ts';
+import { classifyFailure } from '../core/failure.ts';
 import { normalizeDir } from '../core/settings.ts';
 import {
   clearAttempt,
@@ -25,6 +27,7 @@ import {
   pruneFailed,
   recordError,
   succeed,
+  trimSeen,
 } from '../core/queue.ts';
 import type { QueueState } from '../core/types.ts';
 import { isEnabled, loadSettings, loadState, saveSettings, saveState, setEnabled } from '../lib/storage.ts';
@@ -129,7 +132,8 @@ async function applyFailure(itemId: string, reason: string): Promise<void> {
     return;
   }
 
-  const next = recordError(fail(state, itemId, MAX_FAILURE_STREAK), reason);
+  const failure = classifyFailure(reason);
+  const next = recordError(fail(state, itemId, MAX_FAILURE_STREAK), failure.message, failure.kind);
   if (!(await saveState(next))) {
     await scheduleRetry();
     return;
@@ -138,7 +142,7 @@ async function applyFailure(itemId: string, reason: string): Promise<void> {
   await renderBadge(next);
 
   if (next.paused) {
-    await notifyPaused(`${MAX_FAILURE_STREAK} consecutive failures. Last: ${reason}`);
+    await notifyPaused(`${MAX_FAILURE_STREAK} consecutive failures. Last: ${failure.message}`);
     return;
   }
 
@@ -170,13 +174,18 @@ async function reconcile(): Promise<{ running: boolean; settled: boolean }> {
     if (record.state === 'complete') {
       const applied = succeed(next, item.id);
       if (applied === next) continue;
-      next = applied;
+      next = trimSeen(applied, MAX_SEEN_SIZE);
       settled = true;
     } else if (record.state === 'missing') {
       next = clearAttempt(next, item.id);
       settled = true;
     } else {
-      next = recordError(fail(next, item.id, MAX_FAILURE_STREAK), 'download interrupted');
+      const failure = classifyFailure('download interrupted');
+      next = recordError(
+        fail(next, item.id, MAX_FAILURE_STREAK),
+        failure.message,
+        failure.kind,
+      );
       settled = true;
     }
     changed = true;
@@ -283,7 +292,9 @@ async function confirmStarted(itemId: string, downloadId: number): Promise<void>
   await applyFailure(itemId, 'download did not start');
 }
 
-async function enqueueRefs(refs: { id: string; rawUrl: string }[]): Promise<number | null> {
+async function enqueueRefs(
+  refs: { id: string; rawUrl: string }[],
+): Promise<{ queued: number; rejected: number } | null> {
   const dl = downloaderFor('x');
   if (!dl) return null;
 
@@ -294,7 +305,7 @@ async function enqueueRefs(refs: { id: string; rawUrl: string }[]): Promise<numb
   if (!(await saveState(next))) return null;
 
   await renderBadge(next);
-  return next.items.length;
+  return { queued: next.items.length, rejected: next.rejected };
 }
 
 async function respond(sendResponse: (value: unknown) => void, value: unknown): Promise<void> {
@@ -361,10 +372,12 @@ export default defineBackground(() => {
           const refs = message.refs.filter(
             (r) => typeof r?.id === 'string' && typeof r?.rawUrl === 'string',
           );
-          const queued = await enqueueRefs(refs);
+          const result = await enqueueRefs(refs);
           await respond(
             sendResponse,
-            queued === null ? { ok: false, reason: 'storage write failed' } : { ok: true, queued },
+            result === null
+              ? { ok: false, reason: 'storage write failed' }
+              : { ok: true, queued: result.queued, rejected: result.rejected },
           );
           return;
         }

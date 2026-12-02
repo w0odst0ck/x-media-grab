@@ -15,7 +15,9 @@ import {
   recordError,
   recover,
   succeed,
+  trimSeen,
 } from './queue.ts';
+import { MAX_QUEUE_SIZE } from './constants.ts';
 import { emptyState } from './types.ts';
 import type { Downloader, MediaRef } from './types.ts';
 import { jitterDelay, retryDelay, RETRY_DELAYS_MS } from './backoff.ts';
@@ -439,4 +441,35 @@ test('missing download records do not consume the retry budget', () => {
   assert.equal(cleared.items[0]?.lastDownloadId, null);
   assert.equal(cleared.items[0]?.nextAttemptAt, 0);
   assert.equal(cleared.failureStreak, 0);
+});
+
+test('enqueue stops at the queue limit and reports how many refs were rejected', () => {
+  const refs: MediaRef[] = [];
+  for (let i = 0; i < MAX_QUEUE_SIZE + 10; i++) refs.push(ref(`Q${i}`));
+
+  let s = enqueue(emptyState(), refs, 'x', dl, 1_000);
+  assert.equal(s.items.length, MAX_QUEUE_SIZE);
+  assert.equal(s.rejected, 10);
+
+  s = enqueue(s, [ref('EXTRA')], 'x', dl, 2_000);
+  assert.equal(s.items.length, MAX_QUEUE_SIZE, 'a full queue must not grow');
+  assert.equal(s.rejected, 1, 'the rejected count is for the latest enqueue call');
+});
+
+test('enqueue reports zero rejected while the queue has room', () => {
+  const s = enqueue(emptyState(), [ref('A'), ref('B'), ref('A')], 'x', dl, 1_000);
+  assert.equal(s.items.length, 2);
+  assert.equal(s.rejected, 0);
+});
+
+test('trimSeen keeps the newest ids and returns the same state below the limit', () => {
+  const s = { ...emptyState(), seen: ['A', 'B', 'C', 'D', 'E'] };
+
+  assert.equal(trimSeen(s, 5), s, 'no change must preserve the reference');
+  assert.equal(trimSeen(s, 10), s, 'a larger limit must preserve the reference');
+
+  const trimmed = trimSeen(s, 3);
+  assert.notEqual(trimmed, s);
+  assert.deepEqual(trimmed.seen, ['C', 'D', 'E'], 'the newest ids live at the array tail');
+  assert.deepEqual(s.seen, ['A', 'B', 'C', 'D', 'E'], 'the input must not be mutated');
 });

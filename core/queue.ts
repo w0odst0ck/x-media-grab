@@ -1,4 +1,6 @@
 import { retryDelay } from './backoff.ts';
+import { MAX_QUEUE_SIZE } from './constants.ts';
+import type { FailureKind } from './failure.ts';
 import type { Downloader, MediaRef, QueueItem, QueueState } from './types.ts';
 
 export const MAX_ATTEMPTS = 3;
@@ -14,6 +16,7 @@ export function enqueue(
   const abandoned = new Set(state.failed);
   const queued = new Set(state.items.map((i) => i.id));
   const items = [...state.items];
+  let rejected = 0;
 
   for (const ref of refs) {
     if (!ref.id || seen.has(ref.id) || abandoned.has(ref.id) || queued.has(ref.id)) continue;
@@ -24,6 +27,11 @@ export function enqueue(
 
     const filename = dl.filename(ref.rawUrl);
     if (!filename) continue;
+
+    if (items.length >= MAX_QUEUE_SIZE) {
+      rejected++;
+      continue;
+    }
 
     items.push({
       id: ref.id,
@@ -38,7 +46,7 @@ export function enqueue(
     queued.add(ref.id);
   }
 
-  return { ...state, items };
+  return { ...state, items, rejected };
 }
 
 export function dequeue(state: QueueState, ids: string[]): QueueState {
@@ -70,6 +78,7 @@ export function succeed(state: QueueState, id: string): QueueState {
     seen: state.seen.includes(id) ? state.seen : [...state.seen, id],
     failureStreak: 0,
     lastError: null,
+    lastFailure: null,
   };
 }
 
@@ -154,6 +163,19 @@ export function pause(state: QueueState, paused: boolean): QueueState {
   return { ...state, paused, failureStreak: paused ? state.failureStreak : 0 };
 }
 
-export function recordError(state: QueueState, message: string): QueueState {
-  return { ...state, lastError: message };
+export function recordError(
+  state: QueueState,
+  message: string,
+  lastFailure: FailureKind | null = null,
+): QueueState {
+  return { ...state, lastError: message, lastFailure };
+}
+
+// Trimming only lowers dedupe accuracy: a very old image may be downloaded
+// again. It never affects download correctness, so no user notice is needed.
+export function trimSeen(state: QueueState, max: number): QueueState {
+  if (!Number.isFinite(max)) return state;
+  const limit = Math.max(0, Math.floor(max));
+  if (state.seen.length <= limit) return state;
+  return { ...state, seen: state.seen.slice(state.seen.length - limit) };
 }

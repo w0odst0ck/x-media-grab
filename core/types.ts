@@ -1,3 +1,5 @@
+import type { FailureKind } from './failure.ts';
+
 export interface MediaRef {
   id: string;
   rawUrl: string;
@@ -29,8 +31,20 @@ export interface QueueState {
   paused: boolean;
   failureStreak: number;
   lastError: string | null;
+  lastFailure: FailureKind | null;
+  rejected: number;
 }
 
 export function emptyState(): QueueState {
-  return { items: [], seen: [], failed: [], failedAt: {}, paused: false, failureStreak: 0, lastError: null };
+  return {
+    items: [],
+    seen: [],
+    failed: [],
+    failedAt: {},
+    paused: false,
+    failureStreak: 0,
+    lastError: null,
+    lastFailure: null,
+    rejected: 0,
+  };
 }

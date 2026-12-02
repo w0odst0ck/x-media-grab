@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { browser } from 'wxt/browser';
 import type { QueueState } from '../../core/types.ts';
 import type { Msg } from '../../core/constants.ts';
+import { MAX_QUEUE_SIZE } from '../../core/constants.ts';
 import './style.css';
 
 interface Reply {
@@ -112,6 +113,13 @@ export default function Popup() {
         )}
       </dl>
 
+      {state.rejected > 0 && (
+        <p className="hint">
+          Queue is full (max {MAX_QUEUE_SIZE}). {state.rejected}{' '}
+          {state.rejected === 1 ? 'image was' : 'images were'} not added.
+        </p>
+      )}
+
       {newUser && (
         <p className="hint">
           {enabled
@@ -149,7 +157,14 @@ export default function Popup() {
         </div>
       )}
 
-      {state.lastError && <p className="error">{state.lastError}</p>}
+      {state.lastError && (
+        <p className="error">
+          {state.lastError}
+          {state.lastFailure === 'invalid' && ' Liking that post again will not help.'}
+          {(state.lastFailure === 'network' || state.lastFailure === 'unknown') &&
+            ' It will retry automatically.'}
+        </p>
+      )}
       {error && <p className="error">{error}</p>}
 
       <footer>

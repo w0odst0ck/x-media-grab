@@ -2,6 +2,7 @@ import { browser } from 'wxt/browser';
 
 import { emptyState, type QueueItem, type QueueState } from '../core/types.ts';
 import { ENABLED_KEY, MAX_FAILURE_STREAK, SETTINGS_KEY, STORAGE_KEY } from '../core/constants.ts';
+import { isFailureKind } from '../core/failure.ts';
 import { isSafeId } from '../core/guard.ts';
 import { DEFAULT_SETTINGS, sanitizeSettings, type Settings } from '../core/settings.ts';
 
@@ -109,6 +110,8 @@ export function sanitizeState(raw: unknown): QueueState {
     failureStreak,
     failedAt: sanitizeFailedAt(obj.failedAt),
     lastError: typeof obj.lastError === 'string' ? obj.lastError.slice(0, 300) : null,
+    lastFailure: isFailureKind(obj.lastFailure) ? obj.lastFailure : null,
+    rejected: asCount(obj.rejected),
   };
 }
 
