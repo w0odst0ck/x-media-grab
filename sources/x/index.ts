@@ -1,7 +1,8 @@
-import { buildFilename, isAllowedUrl, isSafeId } from '../../core/guard.ts';
+import { buildFilename, isSafeId } from '../../core/guard.ts';
 import type { Downloader, MediaRef } from '../../core/types.ts';
 
 const HOST = 'pbs.twimg.com';
+const FALLBACK_DOMAIN = 'twimg.com';
 const PATH = '/media/';
 
 const EXT_BY_FORMAT: Record<string, string> = {
@@ -12,28 +13,55 @@ const EXT_BY_FORMAT: Record<string, string> = {
   gif: 'gif',
 };
 
-function parse(raw: string): URL | null {
+function isFallbackHost(hostname: string): boolean {
+  return hostname === FALLBACK_DOMAIN || hostname.endsWith(`.${FALLBACK_DOMAIN}`);
+}
+
+function matchUrl(url: URL): 'primary' | 'fallback' | null {
+  if (url.protocol !== 'https:') return null;
+  if (url.hostname === HOST && url.pathname.startsWith(PATH)) return 'primary';
+  if (isFallbackHost(url.hostname) && url.pathname.includes(PATH)) return 'fallback';
+  return null;
+}
+
+export function isMediaUrl(url: URL): boolean {
+  return matchUrl(url) !== null;
+}
+
+export function matchMedia(raw: string): 'primary' | 'fallback' | null {
   try {
-    const url = new URL(raw);
-    if (url.protocol !== 'https:') return null;
-    if (url.hostname !== HOST || !url.pathname.startsWith(PATH)) return null;
-    return url;
+    return matchUrl(new URL(raw));
   } catch {
     return null;
   }
 }
 
-export function mediaIdFromUrl(raw: string): string | null {
-  const url = parse(raw);
-  if (!url) return null;
-  const id = url.pathname.slice(PATH.length).replace(/\.[a-z0-9]{2,5}$/i, '');
+function parseMedia(raw: string): URL | null {
+  try {
+    const url = new URL(raw);
+    return isMediaUrl(url) ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+function mediaIdOf(url: URL): string | null {
+  const marker = url.pathname.indexOf(PATH);
+  if (marker === -1) return null;
+  const id = url.pathname.slice(marker + PATH.length).replace(/\.[a-z0-9]{2,5}$/i, '');
   return isSafeId(id) ? id : null;
 }
 
-export function toOrigUrl(raw: string): string | null {
-  const url = parse(raw);
+export function mediaIdFromUrl(raw: string): string | null {
+  const url = parseMedia(raw);
   if (!url) return null;
-  if (!mediaIdFromUrl(raw)) return null;
+  return mediaIdOf(url);
+}
+
+export function toOrigUrl(raw: string): string | null {
+  const url = parseMedia(raw);
+  if (!url) return null;
+  if (!mediaIdOf(url)) return null;
   url.searchParams.set('name', 'orig');
   return url.toString();
 }
@@ -42,7 +70,7 @@ export const xDownloader: Downloader = {
   name: 'x',
 
   canHandle(raw: string): boolean {
-    return isAllowedUrl(raw, HOST, PATH);
+    return parseMedia(raw) !== null;
   },
 
   toFinalUrl(raw: string): string | null {
@@ -50,9 +78,9 @@ export const xDownloader: Downloader = {
   },
 
   filename(raw: string): string | null {
-    const url = parse(raw);
+    const url = parseMedia(raw);
     if (!url) return null;
-    const id = mediaIdFromUrl(raw);
+    const id = mediaIdOf(url);
     if (!id) return null;
     const format = (url.searchParams.get('format') ?? 'jpg').toLowerCase();
     const ext = EXT_BY_FORMAT[format];
