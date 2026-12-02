@@ -137,3 +137,57 @@ body {
 .popup .settings-row button.link {
   font-size: 12px;
 }
+
+.popup .recent {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.popup button.recent-toggle {
+  text-align: left;
+  font-size: 12px;
+}
+
+.popup .recent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 168px;
+  overflow-y: auto;
+}
+
+.popup .recent-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.popup .recent-thumb {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border: 1px solid rgba(128, 128, 128, 0.3);
+  border-radius: 4px;
+  background: rgba(128, 128, 128, 0.16);
+}
+
+.popup .recent-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.popup .recent-name {
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.popup .recent-meta {
+  font-size: 11px;
+  opacity: 0.6;
+  font-variant-numeric: tabular-nums;
+}

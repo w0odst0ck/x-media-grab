@@ -10,10 +10,12 @@ import {
   MAX_FAILURE_STREAK,
   MAX_SEEN_SIZE,
   FAILED_TTL_MS,
+  RECENT_LIMIT,
   SWEEP_RETRY_MS,
   TICK_MINUTES,
   type Msg,
 } from '../core/constants.ts';
+import { toDisplayList } from '../core/downloads.ts';
 import { classifyFailure } from '../core/failure.ts';
 import { normalizeDir } from '../core/settings.ts';
 import {
@@ -41,7 +43,14 @@ function serialize<T>(task: () => Promise<T>): Promise<T> {
   return run;
 }
 
+const CHECK_BADGE_MS = 1500;
+let checkTimer: ReturnType<typeof setTimeout> | null = null;
+
 async function renderBadge(state: QueueState): Promise<void> {
+  // While the check mark is showing, leave it in place so later renders do not
+  // cut the feedback short.
+  if (checkTimer !== null) return;
+
   const text = state.paused ? '!' : state.items.length > 0 ? String(state.items.length) : '';
   try {
     await browser.action.setBadgeText({ text });
@@ -49,6 +58,27 @@ async function renderBadge(state: QueueState): Promise<void> {
   } catch {
     // Badge is cosmetic.
   }
+}
+
+async function flashCheck(): Promise<void> {
+  if (checkTimer !== null) clearTimeout(checkTimer);
+  try {
+    await browser.action.setBadgeText({ text: '✓' });
+  } catch {
+    return;
+  }
+
+  // The check mark is best effort. MV3 may stop this worker before the timer
+  // fires, which leaves the badge showing the check mark. The every-minute
+  // tick rewrites the badge from queue state, so a stale mark clears on its
+  // own within a minute. A brief badge is preferable to a notification.
+  checkTimer = setTimeout(() => {
+    checkTimer = null;
+    void (async () => {
+      const state = await loadState();
+      if (state) await renderBadge(state);
+    })();
+  }, CHECK_BADGE_MS);
 }
 
 async function notifyPaused(message: string): Promise<void> {
@@ -159,6 +189,7 @@ async function reconcile(): Promise<{ running: boolean; settled: boolean }> {
   const byId = new Map(resolved.map((r) => [r.itemId, r]));
   let next = state;
   let changed = false;
+  let completed = false;
   let running = false;
   let settled = false;
 
@@ -175,6 +206,7 @@ async function reconcile(): Promise<{ running: boolean; settled: boolean }> {
       const applied = succeed(next, item.id);
       if (applied === next) continue;
       next = trimSeen(applied, MAX_SEEN_SIZE);
+      completed = true;
       settled = true;
     } else if (record.state === 'missing') {
       next = clearAttempt(next, item.id);
@@ -193,6 +225,7 @@ async function reconcile(): Promise<{ running: boolean; settled: boolean }> {
 
   if (changed && (await saveState(next))) {
     await renderBadge(next);
+    if (completed) await flashCheck();
     if (next.paused) {
       await notifyPaused(`${MAX_FAILURE_STREAK} consecutive failures. Downloads stopped.`);
     }
@@ -482,6 +515,26 @@ export default defineBackground(() => {
           }
           if (!state.paused && state.items.length > 0) await scheduleDelay(Date.now());
           await respond(sendResponse, { ok: true });
+          return;
+        }
+
+        if (message.type === 'recent') {
+          try {
+            const settings = await loadSettings();
+            const records = await browser.downloads.search({
+              limit: 100,
+              orderBy: ['-endTime'],
+            });
+            await respond(sendResponse, {
+              ok: true,
+              items: toDisplayList(records, settings.downloadDir, RECENT_LIMIT),
+            });
+          } catch (error) {
+            await respond(sendResponse, {
+              ok: false,
+              reason: error instanceof Error ? error.message : 'downloads search failed',
+            });
+          }
           return;
         }
 

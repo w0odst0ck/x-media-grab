@@ -13,6 +13,7 @@ export const FAILED_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const SWEEP_RETRY_MS = 30_000;
 export const DEFAULT_DOWNLOAD_DIR = 'x-media';
 export const SETTINGS_KEY = 'settings';
+export const RECENT_LIMIT = 20;
 
 export type Msg =
   | { type: 'enqueue'; refs: { id: string; rawUrl: string }[] }
@@ -22,4 +23,5 @@ export type Msg =
   | { type: 'setDir'; dir: string }
   | { type: 'clearQueue' }
   | { type: 'resume' }
-  | { type: 'drainNow' };
+  | { type: 'drainNow' }
+  | { type: 'recent' };

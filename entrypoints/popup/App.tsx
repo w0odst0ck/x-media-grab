@@ -3,6 +3,7 @@ import { browser } from 'wxt/browser';
 import type { QueueState } from '../../core/types.ts';
 import type { Msg } from '../../core/constants.ts';
 import { MAX_QUEUE_SIZE } from '../../core/constants.ts';
+import { formatAgo, formatBytes, type DownloadRecord } from '../../core/downloads.ts';
 import './style.css';
 
 interface Reply {
@@ -10,6 +11,7 @@ interface Reply {
   reason?: string;
   state?: QueueState;
   enabled?: boolean;
+  items?: DownloadRecord[];
 }
 
 async function call(message: Msg): Promise<Reply> {
@@ -26,6 +28,10 @@ export default function Popup() {
   const [enabled, setEnabled] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmingClear, setConfirmingClear] = useState(false);
+  const [recentOpen, setRecentOpen] = useState(false);
+  const [recentItems, setRecentItems] = useState<DownloadRecord[]>([]);
+  const [recentLoading, setRecentLoading] = useState(false);
+  const [recentError, setRecentError] = useState<string | null>(null);
 
   const load = useCallback(async (): Promise<string | null> => {
     const reply = await call({ type: 'state' });
@@ -61,6 +67,25 @@ export default function Popup() {
       return;
     }
     setError(await load());
+  };
+
+  const toggleRecent = async () => {
+    if (recentOpen) {
+      setRecentOpen(false);
+      return;
+    }
+
+    setRecentOpen(true);
+    setRecentLoading(true);
+    setRecentError(null);
+    const reply = await call({ type: 'recent' });
+    if (reply.ok && Array.isArray(reply.items)) {
+      setRecentItems(reply.items);
+    } else {
+      setRecentItems([]);
+      setRecentError(reply.reason ?? 'Could not load recent downloads.');
+    }
+    setRecentLoading(false);
   };
 
   if (!state) {
@@ -112,6 +137,43 @@ export default function Popup() {
           </div>
         )}
       </dl>
+
+      <div className="recent">
+        <button
+          className="link recent-toggle"
+          aria-expanded={recentOpen}
+          onClick={() => void toggleRecent()}
+        >
+          Recent downloads <span aria-hidden="true">{recentOpen ? '⌄' : '›'}</span>
+        </button>
+
+        {recentOpen && (
+          <div className="recent-list">
+            {recentLoading && <p className="hint">Loading…</p>}
+            {!recentLoading && recentError && <p className="error">{recentError}</p>}
+            {!recentLoading && !recentError && recentItems.length === 0 && (
+              <p className="hint">No downloads yet.</p>
+            )}
+            {!recentLoading &&
+              !recentError &&
+              recentItems.map((item, index) => {
+                const ago = item.endedAt > 0 ? formatAgo(item.endedAt, Date.now()) : '';
+                const meta = [formatBytes(item.bytes), ago].filter(Boolean).join(' · ');
+                return (
+                  <div className="recent-row" key={`${item.filename}:${index}`}>
+                    <span className="recent-thumb" aria-hidden="true" />
+                    <span className="recent-text">
+                      <span className="recent-name" title={item.filename}>
+                        {item.basename}
+                      </span>
+                      <span className="recent-meta">{meta}</span>
+                    </span>
+                  </div>
+                );
+              })}
+          </div>
+        )}
+      </div>
 
       {state.rejected > 0 && (
         <p className="hint">
