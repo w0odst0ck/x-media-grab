@@ -50,39 +50,38 @@ function startMasterObserver(): void {
   }
 }
 
-function videoIdsInArticle(article: Element | null): Set<string> {
-  const ids = new Set<string>();
+function videoIdsInArticle(article: Element | null): string[] {
+  const ids: string[] = [];
   if (!article) return ids;
+  const add = (raw: string): void => {
+    const id = videoIdFromUrl(raw);
+    if (id && !ids.includes(id)) ids.push(id);
+  };
 
+  // Video elements first (main tweet content precedes quoted tweets in DOM
+  // order), then thumbnails. Ordered list keeps the choice deterministic.
   for (const video of article.querySelectorAll('video')) {
-    const poster = (video as HTMLVideoElement).poster || video.getAttribute('poster') || '';
-    const posterId = videoIdFromUrl(poster);
-    if (posterId) ids.add(posterId);
-    const src = (video as HTMLVideoElement).src || video.getAttribute('src') || '';
-    const srcId = videoIdFromUrl(src);
-    if (srcId) ids.add(srcId);
+    add((video as HTMLVideoElement).src || video.getAttribute('src') || '');
     for (const source of video.querySelectorAll('source[src]')) {
-      const sourceId = videoIdFromUrl(source.getAttribute('src') || '');
-      if (sourceId) ids.add(sourceId);
+      add(source.getAttribute('src') || '');
     }
+    add((video as HTMLVideoElement).poster || video.getAttribute('poster') || '');
   }
 
   for (const img of article.querySelectorAll('img')) {
-    const raw =
+    add(
       (img as HTMLImageElement).currentSrc ||
-      (img as HTMLImageElement).src ||
-      img.getAttribute('src') ||
-      '';
-    const id = videoIdFromUrl(raw);
-    if (id) ids.add(id);
+        (img as HTMLImageElement).src ||
+        img.getAttribute('src') ||
+        '',
+    );
   }
 
   return ids;
 }
 
 function masterForArticle(article: Element | null): MediaRef | null {
-  const ids = videoIdsInArticle(article);
-  for (const id of ids) {
+  for (const id of videoIdsInArticle(article)) {
     const masterUrl = masters.get(id);
     if (masterUrl) {
       return { id, rawUrl: masterUrl };
