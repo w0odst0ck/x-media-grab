@@ -473,3 +473,73 @@ test('trimSeen keeps the newest ids and returns the same state below the limit',
   assert.deepEqual(trimmed.seen, ['C', 'D', 'E'], 'the newest ids live at the array tail');
   assert.deepEqual(s.seen, ['A', 'B', 'C', 'D', 'E'], 'the input must not be mutated');
 });
+
+const xImageDownloader: Downloader = {
+  name: 'x',
+  canHandle(raw: string) {
+    return /^https:\/\/pbs\.twimg\.com\/media\//.test(raw);
+  },
+  toFinalUrl(raw: string) {
+    return xImageDownloader.canHandle(raw) ? raw : null;
+  },
+  filename(raw: string) {
+    if (!xImageDownloader.canHandle(raw)) return null;
+    const withoutQuery = raw.split('?')[0] ?? raw;
+    const id = withoutQuery.slice(withoutQuery.lastIndexOf('/') + 1).replace(/\.jpg$/, '');
+    return buildFilename(id, 'jpg');
+  },
+};
+
+const xVideoTestDownloader: Downloader = {
+  name: 'x-video',
+  canHandle(raw: string) {
+    return /^https:\/\/video\.twimg\.com\/ext_tw_video\/.*\.mp4$/.test(raw);
+  },
+  toFinalUrl(raw: string) {
+    return xVideoTestDownloader.canHandle(raw) ? raw : null;
+  },
+  filename(raw: string) {
+    if (!xVideoTestDownloader.canHandle(raw)) return null;
+    const seg = raw.slice(raw.lastIndexOf('/') + 1);
+    const id = seg.replace(/\.mp4$/, '');
+    return buildFilename(id, 'mp4');
+  },
+};
+
+const xCombinedTestDownloader: Downloader = {
+  name: 'x',
+  canHandle(raw: string) {
+    return xImageDownloader.canHandle(raw) || xVideoTestDownloader.canHandle(raw);
+  },
+  toFinalUrl(raw: string) {
+    return xImageDownloader.toFinalUrl(raw) ?? xVideoTestDownloader.toFinalUrl(raw);
+  },
+  filename(raw: string) {
+    return xImageDownloader.filename(raw) ?? xVideoTestDownloader.filename(raw);
+  },
+};
+
+test('enqueue with combined downloader queues both image and video refs', () => {
+  const refs: MediaRef[] = [
+    { id: 'ImgAbc', rawUrl: 'https://pbs.twimg.com/media/ImgAbc?format=jpg' },
+    { id: 'VidAbc', rawUrl: 'https://video.twimg.com/ext_tw_video/1/pu/vid/avc1/720x1280/VidAbc.mp4' },
+  ];
+
+  const s = enqueue(emptyState(), refs, 'x', xCombinedTestDownloader);
+
+  assert.equal(s.items.length, 2);
+  assert.equal(s.rejected, 0);
+  const video = s.items.find((i) => i.id === 'VidAbc');
+  assert.ok(video, 'video ref must be queued');
+  assert.equal(video.filename, 'VidAbc.mp4');
+});
+
+test('enqueue with image-only downloader drops video refs', () => {
+  const refs: MediaRef[] = [
+    { id: 'VidAbc', rawUrl: 'https://video.twimg.com/ext_tw_video/1/pu/vid/avc1/720x1280/VidAbc.mp4' },
+  ];
+
+  const s = enqueue(emptyState(), refs, 'x', xImageDownloader);
+
+  assert.equal(s.items.length, 0);
+});

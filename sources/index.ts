@@ -1,5 +1,6 @@
 import type { Downloader, MediaRef } from '../core/types.ts';
 import { collectMediaFromArticle, xDownloader } from './x/index.ts';
+import { xVideoDownloader } from './x/video.ts';
 
 export interface Trigger {
   name: string;
@@ -46,8 +47,24 @@ const xTrigger: Trigger = {
   },
 };
 
+// Routes a url to the image downloader or the video downloader, so enqueue
+// and downloadOne can handle mixed refs through a single source entry.
+export const xMediaDownloader: Downloader = {
+  name: 'x',
+  canHandle(raw) {
+    return xDownloader.canHandle(raw) || xVideoDownloader.canHandle(raw);
+  },
+  toFinalUrl(raw) {
+    return xDownloader.toFinalUrl(raw) ?? xVideoDownloader.toFinalUrl(raw);
+  },
+  filename(raw) {
+    return xDownloader.filename(raw) ?? xVideoDownloader.filename(raw);
+  },
+};
+
 export const SOURCES: Record<string, SourceEntry> = {
-  x: { downloader: xDownloader, trigger: xTrigger },
+  x: { downloader: xMediaDownloader, trigger: xTrigger },
+  'x-video': { downloader: xVideoDownloader },
 };
 
 export function downloaderFor(source: string): Downloader | null {

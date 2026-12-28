@@ -1,5 +1,8 @@
 import { buildFilename, isSafeId } from '../../core/guard.ts';
 import type { Downloader, MediaRef } from '../../core/types.ts';
+import { isVideoUrl, videoIdFromUrl } from './video.ts';
+
+export { isVideoUrl } from './video.ts';
 
 const HOST = 'pbs.twimg.com';
 const FALLBACK_DOMAIN = 'twimg.com';
@@ -91,21 +94,91 @@ export const xDownloader: Downloader = {
 
 export function collectMediaFromArticle(article: Element): MediaRef[] {
   const refs: MediaRef[] = [];
-  const seen = new Set<string>();
+  const seenImages = new Set<string>();
+  const seenVideos = new Set<string>();
+
+  const attr = (el: Element, name: string): string | null => {
+    if (typeof el.getAttribute === 'function') {
+      const value = el.getAttribute(name);
+      if (value !== null) return value;
+    }
+    const value = (el as unknown as Record<string, unknown>)[name];
+    return typeof value === 'string' ? value : null;
+  };
 
   for (const img of article.querySelectorAll('img[src]')) {
     if (img.closest('article') !== article) continue;
 
-    const candidates = [(img as HTMLImageElement).currentSrc, (img as HTMLImageElement).src];
+    const candidates = [
+      (img as HTMLImageElement).currentSrc,
+      (img as HTMLImageElement).src,
+      attr(img, 'src'),
+    ];
     for (const raw of candidates) {
       if (!raw) continue;
       const id = mediaIdFromUrl(raw);
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
+      if (!id || seenImages.has(id)) continue;
+      seenImages.add(id);
+      refs.push({ id, rawUrl: raw });
+      break;
+    }
+  }
+
+  const videoIdOf = (raw: string): string | null => {
+    const direct = videoIdFromUrl(raw);
+    if (direct) return direct;
+    let url: URL;
+    try {
+      url = new URL(raw);
+    } catch {
+      return null;
+    }
+    const segment = url.pathname.slice(url.pathname.lastIndexOf('/') + 1);
+    const id = segment.replace(/\.[a-z0-9]{2,5}$/i, '');
+    return isSafeId(id) ? id : null;
+  };
+
+  for (const video of article.querySelectorAll('video')) {
+    if (video.closest('article') !== article) continue;
+    if (looksLikeGifVideo(video)) continue;
+
+    const candidates: string[] = [];
+    const src = attr(video, 'src');
+    if (src) candidates.push(src);
+    if (typeof video.querySelectorAll === 'function') {
+      for (const source of video.querySelectorAll('source[src]')) {
+        const sourceSrc = attr(source, 'src');
+        if (sourceSrc) candidates.push(sourceSrc);
+      }
+    }
+
+    for (const raw of candidates) {
+      let parsed: URL;
+      try {
+        parsed = new URL(raw);
+      } catch {
+        continue;
+      }
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue;
+      if (!isVideoUrl(raw)) continue;
+      const id = videoIdOf(raw);
+      if (!id || seenVideos.has(id)) continue;
+      seenVideos.add(id);
       refs.push({ id, rawUrl: raw });
       break;
     }
   }
 
   return refs;
+}
+
+export function looksLikeGifVideo(video: Element): boolean {
+  const hasAttr = (name: string): boolean => {
+    if (typeof video.hasAttribute === 'function' && video.hasAttribute(name)) return true;
+    if (typeof video.getAttribute === 'function' && video.getAttribute(name) !== null) return true;
+    return false;
+  };
+  if (!hasAttr('loop')) return false;
+  if (hasAttr('muted')) return true;
+  return (video as HTMLVideoElement).muted === true;
 }

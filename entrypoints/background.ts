@@ -257,10 +257,19 @@ async function downloadOne(): Promise<void> {
     return;
   }
 
-  const dl = downloaderFor(item.source);
+  let dl = downloaderFor(item.source);
   if (!dl) {
     await applyFailure(item.id, `unknown source: ${item.source}`);
     return;
+  }
+
+  // Mixed x items: when the combined downloader canHandle rejects this url,
+  // retry through the dedicated video downloader before failing.
+  if (!dl.canHandle(item.url)) {
+    const videoDl = downloaderFor('x-video');
+    if (videoDl && videoDl.canHandle(item.url)) {
+      dl = videoDl;
+    }
   }
 
   let finalUrl: string | null = null;
