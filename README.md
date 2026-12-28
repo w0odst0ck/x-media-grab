@@ -29,7 +29,7 @@ The extension icon appears in your toolbar. Pin it to keep it visible.
 
 1. Click the icon and switch it **On**.
 2. Browse X.com and **like** posts that contain images.
-3. Images land in `Downloads/x-media/`.
+3. Images land in `Downloads/x-media/pic/`; videos land in `Downloads/x-media/video/`.
 
 Downloads are spaced out — roughly one every 4–16 seconds, and one per minute at
 most. This keeps the load low and stays out of the way.

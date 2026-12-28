@@ -22,7 +22,25 @@ function videoIdFromUrl(raw: string): string | null {
   return id && id.length > 0 ? id : null;
 }
 
+function isMasterPlaylistUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    const parts = url.pathname.split('/').filter(Boolean);
+    // Master: /amplify_video/<id>/pl/<file>.m3u8 (or ext_tw_video/<id>/pl/<file>).
+    // Variant/audio playlists have an extra path segment (avc1/..., mp4a/...).
+    return (
+      parts.length === 4 &&
+      (parts[0] === 'amplify_video' || parts[0] === 'ext_tw_video') &&
+      parts[2] === 'pl' &&
+      /\.m3u8$/i.test(parts[3] ?? '')
+    );
+  } catch {
+    return false;
+  }
+}
+
 function rememberMaster(name: string): void {
+  if (!isMasterPlaylistUrl(name)) return;
   const id = videoIdFromUrl(name);
   if (id) masters.set(id, name);
 }

@@ -19,7 +19,6 @@ import { toDisplayList } from '../core/downloads.ts';
 import { classifyFailure } from '../core/failure.ts';
 import { mediaSubdir } from '../core/media-kind.ts';
 import { normalizeDir } from '../core/settings.ts';
-import { mergeToParts, parseSegments, pickAudioUri, pickBestVariant, resolveUrl } from '../sources/hls-merge.ts';
 import {
   clearAttempt,
   dequeue,
@@ -38,77 +37,68 @@ import { isEnabled, loadSettings, loadState, saveSettings, saveState, setEnabled
 import { downloaderFor } from '../sources/index.ts';
 
 
-async function fetchText(url: string): Promise<string> {
-  const response = await fetch(url, { credentials: 'omit' });
-  if (!response.ok) throw new Error(`HLS fetch failed: ${response.status}`);
-  return await response.text();
-}
+let offscreenCreating: Promise<void> | null = null;
+let blobChannel: BroadcastChannel | null = null;
 
-async function fetchBytes(url: string): Promise<ArrayBuffer> {
-  const response = await fetch(url, { credentials: 'omit' });
-  if (!response.ok) throw new Error(`HLS fetch failed: ${response.status}`);
-  return await response.arrayBuffer();
-}
-
-async function mergePlaylist(playlistUrl: string, playlistText: string): Promise<Uint8Array> {
-  const variant = pickBestVariant(playlistText);
-  const variantUrl = variant ? resolveUrl(playlistUrl, variant) : playlistUrl;
-  const variantText = variant ? await fetchText(variantUrl) : playlistText;
-  const { mapUri, segments } = parseSegments(variantText);
-  const uris = mapUri ? [mapUri, ...segments] : segments;
-  if (uris.length === 0) throw new Error('HLS playlist has no segments');
-
-  // Parallel fetch in chunks keeps playlist order (mergeToParts concatenates
-  // in array order) while avoiding an unbounded request storm.
-  const CHUNK = 8;
-  const buffers: ArrayBuffer[] = [];
-  for (let i = 0; i < uris.length; i += CHUNK) {
-    const slice = uris.slice(i, i + CHUNK);
-    const fetched = await Promise.all(
-      slice.map(async (uri) => fetchBytes(resolveUrl(variantUrl, uri))),
-    );
-    buffers.push(...fetched);
+async function ensureOffscreenDocument(): Promise<void> {
+  if (await chrome.offscreen.hasDocument()) return;
+  if (offscreenCreating) {
+    await offscreenCreating;
+    return;
   }
-  return mergeToParts(buffers);
+  offscreenCreating = chrome.offscreen
+    .createDocument({
+      url: 'offscreen.html',
+      reasons: ['BLOBS'] as chrome.offscreen.Reason[],
+      justification: 'Fetch and merge HLS video downloads',
+    })
+    .then(() => undefined)
+    .catch((error) => {
+      if (!String(error).includes('single offscreen document')) throw error;
+    })
+    .finally(() => {
+      offscreenCreating = null;
+    });
+  await offscreenCreating;
 }
 
-interface HlsParts {
-  video: Uint8Array;
-  audio: Uint8Array | null;
+interface OffscreenFile {
+  url: string;
+  filename: string;
 }
 
-async function fetchHlsParts(masterUrl: string): Promise<HlsParts> {
-  const masterText = await fetchText(masterUrl);
-  const video = await mergePlaylist(masterUrl, masterText);
-  const audioUri = pickAudioUri(masterText);
-  if (!audioUri) return { video, audio: null };
-
-  const audioUrl = resolveUrl(masterUrl, audioUri);
-  const audioText = await fetchText(audioUrl);
-  const audio = await mergePlaylist(audioUrl, audioText);
-  return { video, audio };
-}
-
-// MV3 service workers have no URL.createObjectURL, so merged bytes are served
-// to the downloads API as a base64 data URL.
-function toDataUrl(bytes: Uint8Array): string {
-  let binary = '';
-  const CHUNK = 0x8000;
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
-  }
-  return `data:video/mp4;base64,${btoa(binary)}`;
-}
-
-async function startBlobDownload(bytes: Uint8Array, filename: string): Promise<number> {
-  const url = toDataUrl(bytes);
-  const downloadId = await browser.downloads.download({
-    url,
-    filename,
-    conflictAction: 'uniquify',
-    saveAs: false,
+async function requestOffscreenHls(masterUrl: string, filename: string): Promise<OffscreenFile[]> {
+  await ensureOffscreenDocument();
+  if (blobChannel === null) blobChannel = new BroadcastChannel('xmg-blob-download');
+  const channel = blobChannel;
+  const requestId = crypto.randomUUID();
+  return await new Promise<OffscreenFile[]>((resolve, reject) => {
+    const keepalive = setInterval(() => {
+      void chrome.runtime.getPlatformInfo();
+    }, 20_000);
+    const cleanup = (): void => {
+      clearInterval(keepalive);
+      clearTimeout(timer);
+      channel.removeEventListener('message', listener);
+    };
+    const listener = (event: MessageEvent): void => {
+      const data = event.data as { type?: unknown; requestId?: unknown; files?: unknown; error?: unknown };
+      if (!data || data.type !== 'hlsResult' || data.requestId !== requestId) return;
+      cleanup();
+      const files = Array.isArray(data.files) ? (data.files as OffscreenFile[]) : [];
+      if (files.length > 0 && files.every((f) => typeof f?.url === 'string' && typeof f?.filename === 'string')) {
+        resolve(files);
+      } else {
+        reject(new Error(typeof data.error === 'string' ? data.error : 'video download failed'));
+      }
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error('video download timed out'));
+    }, 300_000);
+    channel.addEventListener('message', listener);
+    channel.postMessage({ type: 'hlsDownload', requestId, masterUrl, filename });
   });
-  return downloadId;
 }
 
 function isHlsItemSource(source: string, downloaderName: string, url: string): boolean {
@@ -372,49 +362,25 @@ async function downloadOne(): Promise<void> {
     item.filename.toLowerCase().endsWith('.mp4') &&
     isHlsItemSource(item.source, dl.name, finalUrl)
   ) {
-    let parts: HlsParts;
     try {
-      parts = await fetchHlsParts(finalUrl);
-    } catch (error) {
-      await applyFailure(
-        item.id,
-        error instanceof Error ? error.message : 'video fetch failed',
-      );
-      return;
-    }
-
-    let videoDownloadId: number | null = null;
-    try {
-      if (parts.audio) {
-        const base = item.filename.replace(/\.mp4$/i, '');
-        const subdir = mediaSubdir(settings.downloadDir, item.filename);
-        videoDownloadId = await startBlobDownload(
-          parts.video,
-          `${subdir}${base}_video.mp4`,
-        );
-        downloadId = await startBlobDownload(
-          parts.audio,
-          `${subdir}${base}_audio.mp4`,
-        );
-      } else {
-        downloadId = await startBlobDownload(
-          parts.video,
-          `${mediaSubdir(settings.downloadDir, item.filename)}${item.filename}`,
+      const filename = `${mediaSubdir(settings.downloadDir, item.filename)}${item.filename}`;
+      const files = await requestOffscreenHls(finalUrl, filename);
+      const ids: number[] = [];
+      for (const file of files) {
+        ids.push(
+          await browser.downloads.download({
+            url: file.url,
+            filename: file.filename,
+            conflictAction: 'uniquify',
+            saveAs: false,
+          }),
         );
       }
+      downloadId = ids[ids.length - 1] ?? 0;
+      if (!downloadId) throw new Error('video download failed');
     } catch (error) {
-      if (videoDownloadId !== null) {
-        // The video file already started; keep it recorded so reconcile can
-        // clean it up instead of leaking an unmanaged download.
-        await saveState(markAttempt(state, item.id, videoDownloadId));
-      }
-      await applyFailure(item.id, error instanceof Error ? error.message : 'download failed');
+      await applyFailure(item.id, error instanceof Error ? error.message : 'video fetch failed');
       return;
-    }
-    if (videoDownloadId !== null) {
-      // Track both track files: record the video id first so the item maps to
-      // the slower of the two downloads during reconcile.
-      await saveState(markAttempt(state, item.id, videoDownloadId));
     }
   } else {
     try {
