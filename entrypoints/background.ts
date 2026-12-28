@@ -195,7 +195,6 @@ async function scheduleRetry(): Promise<void> {
 interface Resolved {
   itemId: string;
   state: 'in_progress' | 'complete' | 'interrupted' | 'missing';
-  downloadId: number;
 }
 
 function trackedDownloadIds(item: QueueState['items'][number]): number[] {
@@ -236,13 +235,13 @@ async function resolveDownloads(state: QueueState): Promise<Resolved[]> {
     }
 
     if (anyMissing) {
-      resolved.push({ itemId: item.id, state: 'missing', downloadId: ids[0]! });
+      resolved.push({ itemId: item.id, state: 'missing' });
     } else if (settled) {
-      resolved.push({ itemId: item.id, state: 'complete', downloadId: ids[0]! });
+      resolved.push({ itemId: item.id, state: 'complete' });
     } else if (anyInterrupted) {
-      resolved.push({ itemId: item.id, state: 'interrupted', downloadId: ids[0]! });
+      resolved.push({ itemId: item.id, state: 'interrupted' });
     } else if (anyInProgress) {
-      resolved.push({ itemId: item.id, state: 'in_progress', downloadId: ids[0]! });
+      resolved.push({ itemId: item.id, state: 'in_progress' });
     }
   }
 

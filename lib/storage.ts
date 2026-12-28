@@ -30,6 +30,14 @@ function asDownloadId(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
+function asDownloadIds(value: unknown): number[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const ids = value.filter(
+    (id): id is number => typeof id === 'number' && Number.isFinite(id),
+  );
+  return ids.length > 0 ? ids : undefined;
+}
+
 function isItem(value: unknown): value is QueueItem {
   if (typeof value !== 'object' || value === null) return false;
   const it = value as Record<string, unknown>;
@@ -82,6 +90,9 @@ export function sanitizeState(raw: unknown): QueueState {
         attempts: asCount(candidate.attempts),
         nextAttemptAt: asTimestamp(candidate.nextAttemptAt),
         lastDownloadId: asDownloadId(candidate.lastDownloadId),
+        ...(asDownloadIds(candidate.extraDownloadIds)
+          ? { extraDownloadIds: asDownloadIds(candidate.extraDownloadIds) }
+          : {}),
       });
     }
   }

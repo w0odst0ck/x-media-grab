@@ -84,9 +84,11 @@ export function succeed(state: QueueState, id: string): QueueState {
 
 export function clearAttempt(state: QueueState, id: string): QueueState {
   if (!state.items.some((i) => i.id === id)) return state;
-  const items = state.items.map((item) =>
-    item.id === id ? { ...item, lastDownloadId: null, nextAttemptAt: 0 } : item,
-  );
+  const items = state.items.map((item) => {
+    if (item.id !== id) return item;
+    const { extraDownloadIds: _old, ...rest } = item;
+    return { ...rest, lastDownloadId: null, nextAttemptAt: 0 };
+  });
   return { ...state, items };
 }
 
@@ -118,16 +120,16 @@ export function fail(
   const attempts = current.attempts + 1;
 
   if (attempts < MAX_ATTEMPTS) {
-    const items = state.items.map((item) =>
-      item.id === id
-        ? {
-            ...item,
-            attempts,
-            nextAttemptAt: now + retryDelay(attempts),
-            lastDownloadId: null,
-          }
-        : item,
-    );
+    const items = state.items.map((item) => {
+      if (item.id !== id) return item;
+      const { extraDownloadIds: _old, ...rest } = item;
+      return {
+        ...rest,
+        attempts,
+        nextAttemptAt: now + retryDelay(attempts),
+        lastDownloadId: null,
+      };
+    });
     return { ...state, items };
   }
 
@@ -153,18 +155,18 @@ export function markAttempt(
   const present = state.items.some((i) => i.id === id);
   if (!present) return state;
 
-  const items = state.items.map((item) =>
-    item.id === id
-      ? {
-          ...item,
-          lastDownloadId: downloadId,
-          ...(extraDownloadIds && extraDownloadIds.length > 0
-            ? { extraDownloadIds }
-            : {}),
-          nextAttemptAt: 0,
-        }
-      : item,
-  );
+  const items = state.items.map((item) => {
+    if (item.id !== id) return item;
+    const { extraDownloadIds: _old, ...rest } = item;
+    return {
+      ...rest,
+      lastDownloadId: downloadId,
+      ...(extraDownloadIds && extraDownloadIds.length > 0
+        ? { extraDownloadIds }
+        : {}),
+      nextAttemptAt: 0,
+    };
+  });
   return { ...state, items };
 }
 
