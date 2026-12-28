@@ -58,9 +58,16 @@ async function mergePlaylist(playlistUrl: string, playlistText: string): Promise
   const uris = mapUri ? [mapUri, ...segments] : segments;
   if (uris.length === 0) throw new Error('HLS playlist has no segments');
 
+  // Parallel fetch in chunks keeps playlist order (mergeToParts concatenates
+  // in array order) while avoiding an unbounded request storm.
+  const CHUNK = 8;
   const buffers: ArrayBuffer[] = [];
-  for (const uri of uris) {
-    buffers.push(await fetchBytes(resolveUrl(variantUrl, uri)));
+  for (let i = 0; i < uris.length; i += CHUNK) {
+    const slice = uris.slice(i, i + CHUNK);
+    const fetched = await Promise.all(
+      slice.map(async (uri) => fetchBytes(resolveUrl(variantUrl, uri))),
+    );
+    buffers.push(...fetched);
   }
   return mergeToParts(buffers);
 }
@@ -372,10 +379,11 @@ async function downloadOne(): Promise<void> {
       return;
     }
 
+    let videoDownloadId: number | null = null;
     try {
       if (parts.audio) {
         const base = item.filename.replace(/\.mp4$/i, '');
-        downloadId = await startBlobDownload(
+        videoDownloadId = await startBlobDownload(
           parts.video,
           `${settings.downloadDir}${base}_video.mp4`,
         );
@@ -390,8 +398,18 @@ async function downloadOne(): Promise<void> {
         );
       }
     } catch (error) {
+      if (videoDownloadId !== null) {
+        // The video file already started; keep it recorded so reconcile can
+        // clean it up instead of leaking an unmanaged download.
+        await saveState(markAttempt(state, item.id, videoDownloadId));
+      }
       await applyFailure(item.id, error instanceof Error ? error.message : 'download failed');
       return;
+    }
+    if (videoDownloadId !== null) {
+      // Track both track files: record the video id first so the item maps to
+      // the slower of the two downloads during reconcile.
+      await saveState(markAttempt(state, item.id, videoDownloadId));
     }
   } else {
     try {

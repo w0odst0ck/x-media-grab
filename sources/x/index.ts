@@ -121,29 +121,26 @@ export function hlsVideoIdFromUrl(raw: string): string | null {
   return id;
 }
 
-const baseCanHandle = baseVideoDownloader.canHandle.bind(baseVideoDownloader);
-const baseToFinalUrl = baseVideoDownloader.toFinalUrl.bind(baseVideoDownloader);
-const baseFilename = baseVideoDownloader.filename.bind(baseVideoDownloader);
-
-baseVideoDownloader.canHandle = (raw: string): boolean => {
-  return baseCanHandle(raw) || parseHlsUrl(raw) !== null;
+// Compose a fresh object instead of mutating the imported singleton, so other
+// importers of ./x/video.ts keep the pure direct-link behavior.
+export const xVideoDownloader: Downloader = {
+  name: baseVideoDownloader.name,
+  canHandle(raw: string): boolean {
+    return baseVideoDownloader.canHandle(raw) || parseHlsUrl(raw) !== null;
+  },
+  toFinalUrl(raw: string): string | null {
+    const direct = baseVideoDownloader.toFinalUrl(raw);
+    if (direct) return direct;
+    return parseHlsUrl(raw) ? raw : null;
+  },
+  filename(raw: string): string | null {
+    const direct = baseVideoDownloader.filename(raw);
+    if (direct) return direct;
+    const id = hlsVideoIdFromUrl(raw);
+    if (!id) return null;
+    return buildFilename(id, 'mp4');
+  },
 };
-
-baseVideoDownloader.toFinalUrl = (raw: string): string | null => {
-  const direct = baseToFinalUrl(raw);
-  if (direct) return direct;
-  return parseHlsUrl(raw) ? raw : null;
-};
-
-baseVideoDownloader.filename = (raw: string): string | null => {
-  const direct = baseFilename(raw);
-  if (direct) return direct;
-  const id = hlsVideoIdFromUrl(raw);
-  if (!id) return null;
-  return buildFilename(id, 'mp4');
-};
-
-export const xVideoDownloader: Downloader = baseVideoDownloader;
 
 export function collectMediaFromArticle(article: Element): MediaRef[] {
   const refs: MediaRef[] = [];
