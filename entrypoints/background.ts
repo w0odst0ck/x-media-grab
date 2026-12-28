@@ -198,28 +198,51 @@ interface Resolved {
   downloadId: number;
 }
 
+function trackedDownloadIds(item: QueueState['items'][number]): number[] {
+  const ids: number[] = [];
+  if (typeof item.lastDownloadId === 'number') ids.push(item.lastDownloadId);
+  for (const id of item.extraDownloadIds ?? []) {
+    if (typeof id === 'number' && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
 async function resolveDownloads(state: QueueState): Promise<Resolved[]> {
   const resolved: Resolved[] = [];
 
   for (const item of state.items) {
-    if (item.lastDownloadId === null) continue;
+    const ids = trackedDownloadIds(item);
+    if (ids.length === 0) continue;
 
+    let anyMissing = false;
+    let anyInterrupted = false;
+    let anyInProgress = false;
+    let settled = true;
     try {
-      const [record] = await browser.downloads.search({ id: item.lastDownloadId });
-      if (!record) {
-        resolved.push({ itemId: item.id, state: 'missing', downloadId: item.lastDownloadId });
-        continue;
+      for (const id of ids) {
+        const [record] = await browser.downloads.search({ id });
+        if (!record) {
+          anyMissing = true;
+          break;
+        }
+        if (record.state === 'complete') continue;
+        settled = false;
+        if (record.state === 'in_progress') anyInProgress = true;
+        else anyInterrupted = true;
       }
-
-      const downloadState: Resolved['state'] =
-        record.state === 'complete'
-          ? 'complete'
-          : record.state === 'in_progress'
-            ? 'in_progress'
-            : 'interrupted';
-      resolved.push({ itemId: item.id, state: downloadState, downloadId: item.lastDownloadId });
     } catch {
       // A later sweep retries the lookup for this item.
+      continue;
+    }
+
+    if (anyMissing) {
+      resolved.push({ itemId: item.id, state: 'missing', downloadId: ids[0]! });
+    } else if (settled) {
+      resolved.push({ itemId: item.id, state: 'complete', downloadId: ids[0]! });
+    } else if (anyInterrupted) {
+      resolved.push({ itemId: item.id, state: 'interrupted', downloadId: ids[0]! });
+    } else if (anyInProgress) {
+      resolved.push({ itemId: item.id, state: 'in_progress', downloadId: ids[0]! });
     }
   }
 
@@ -358,16 +381,17 @@ async function downloadOne(): Promise<void> {
   const settings = await loadSettings();
 
   let downloadId: number;
+  let extraDownloadIds: number[] = [];
   if (
     item.filename.toLowerCase().endsWith('.mp4') &&
     isHlsItemSource(item.source, dl.name, finalUrl)
   ) {
+    const startedIds: number[] = [];
     try {
       const filename = `${mediaSubdir(settings.downloadDir, item.filename)}${item.filename}`;
       const files = await requestOffscreenHls(finalUrl, filename);
-      const ids: number[] = [];
       for (const file of files) {
-        ids.push(
+        startedIds.push(
           await browser.downloads.download({
             url: file.url,
             filename: file.filename,
@@ -376,9 +400,20 @@ async function downloadOne(): Promise<void> {
           }),
         );
       }
-      downloadId = ids[ids.length - 1] ?? 0;
+      downloadId = startedIds[startedIds.length - 1] ?? 0;
       if (!downloadId) throw new Error('video download failed');
+      extraDownloadIds = startedIds.slice(0, -1);
     } catch (error) {
+      if (startedIds.length > 0) {
+        await saveState(
+          markAttempt(
+            state,
+            item.id,
+            startedIds[startedIds.length - 1]!,
+            startedIds.slice(0, -1),
+          ),
+        );
+      }
       await applyFailure(item.id, error instanceof Error ? error.message : 'video fetch failed');
       return;
     }
@@ -396,12 +431,21 @@ async function downloadOne(): Promise<void> {
     }
   }
 
-  let saved = await saveState(markAttempt(state, item.id, downloadId));
+  let saved = await saveState(
+    markAttempt(state, item.id, downloadId, extraDownloadIds.length > 0 ? extraDownloadIds : undefined),
+  );
   for (let retry = 0; !saved && retry < 3; retry++) {
     await new Promise((resolve) => setTimeout(resolve, 150 * (retry + 1)));
     const fresh = await loadState();
     if (!fresh) continue;
-    saved = await saveState(markAttempt(fresh, item.id, downloadId));
+    saved = await saveState(
+      markAttempt(
+        fresh,
+        item.id,
+        downloadId,
+        extraDownloadIds.length > 0 ? extraDownloadIds : undefined,
+      ),
+    );
   }
 
   if (!saved) {
@@ -495,7 +539,15 @@ export default defineBackground(() => {
     void serialize(async () => {
       const state = await loadState();
       if (!state) return;
-      if (!state.items.some((item) => item.lastDownloadId === delta.id)) return;
+      if (
+        !state.items.some(
+          (item) =>
+            item.lastDownloadId === delta.id ||
+            (item.extraDownloadIds ?? []).includes(delta.id),
+        )
+      ) {
+        return;
+      }
       await reconcile();
     });
   });

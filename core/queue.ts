@@ -144,12 +144,26 @@ export function fail(
   };
 }
 
-export function markAttempt(state: QueueState, id: string, downloadId: number): QueueState {
+export function markAttempt(
+  state: QueueState,
+  id: string,
+  downloadId: number,
+  extraDownloadIds?: number[],
+): QueueState {
   const present = state.items.some((i) => i.id === id);
   if (!present) return state;
 
   const items = state.items.map((item) =>
-    item.id === id ? { ...item, lastDownloadId: downloadId, nextAttemptAt: 0 } : item,
+    item.id === id
+      ? {
+          ...item,
+          lastDownloadId: downloadId,
+          ...(extraDownloadIds && extraDownloadIds.length > 0
+            ? { extraDownloadIds }
+            : {}),
+          nextAttemptAt: 0,
+        }
+      : item,
   );
   return { ...state, items };
 }

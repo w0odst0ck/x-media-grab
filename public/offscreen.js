@@ -1,6 +1,29 @@
 // Offscreen document: MV3 service workers lack URL.createObjectURL and are
-// killed after ~30s idle, so HLS fetching/merging and blob downloads live here.
+// killed after ~30s idle, so HLS fetching/merging and blob URL creation live here.
 const channel = new BroadcastChannel('xmg-blob-download');
+const MAX_VIDEO_BYTES = 300 * 1024 * 1024;
+
+function isAllowedMasterUrl(raw) {
+  try {
+    const url = new URL(raw);
+    return (
+      url.protocol === 'https:' &&
+      (url.hostname === 'video.twimg.com' || url.hostname.endsWith('.twimg.com')) &&
+      /\.m3u8$/i.test(url.pathname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isSafeFilename(raw) {
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > 300) return false;
+  if (raw.startsWith('/') || raw.startsWith('\\') || raw.includes('..')) return false;
+  if (raw.includes('\\') || /[:*?"<>|]/.test(raw)) return false;
+  if (/[\u0000-\u001f]/.test(raw)) return false;
+  if (!/\.mp4$/i.test(raw)) return false;
+  return raw.split('/').every((seg) => seg.length > 0);
+}
 
 async function fetchWithRetry(url) {
   let lastError = null;
@@ -9,9 +32,14 @@ async function fetchWithRetry(url) {
     const timer = setTimeout(() => controller.abort(), 20_000);
     try {
       const response = await fetch(url, { credentials: 'omit', signal: controller.signal });
-      if (!response.ok) throw new Error(`HLS fetch failed: ${response.status}`);
+      if (!response.ok) {
+        const error = new Error(`HLS fetch failed: ${response.status}`);
+        if (response.status >= 400 && response.status < 500) throw Object.assign(error, { fatal: true });
+        throw error;
+      }
       return response;
     } catch (error) {
+      if (error && error.fatal) throw error;
       lastError = error;
       if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
     } finally {
@@ -92,7 +120,9 @@ function parseSegments(variantText) {
   return { mapUri, segments };
 }
 
-async function mergePlaylist(playlistUrl, playlistText) {
+// Returns segment buffers separately; Blob([...buffers]) avoids allocating a
+// second contiguous copy of the whole video in memory.
+async function fetchPlaylistParts(playlistUrl, playlistText) {
   const variant = pickBestVariant(playlistText);
   const variantUrl = variant ? resolveUrl(playlistUrl, variant) : playlistUrl;
   const variantText = variant ? await fetchText(variantUrl) : playlistText;
@@ -102,59 +132,71 @@ async function mergePlaylist(playlistUrl, playlistText) {
 
   const CHUNK = 8;
   const buffers = [];
+  let total = 0;
   for (let i = 0; i < uris.length; i += CHUNK) {
     const slice = uris.slice(i, i + CHUNK);
     const fetched = await Promise.all(
       slice.map(async (uri) => fetchBytes(resolveUrl(variantUrl, uri))),
     );
-    buffers.push(...fetched);
+    for (const buffer of fetched) {
+      total += buffer.byteLength;
+      if (total > MAX_VIDEO_BYTES) throw new Error('video is too large (over 300 MB)');
+      buffers.push(buffer);
+    }
   }
-  let total = 0;
-  for (const buffer of buffers) total += buffer.byteLength;
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const buffer of buffers) {
-    merged.set(new Uint8Array(buffer), offset);
-    offset += buffer.byteLength;
-  }
-  return merged;
+  return buffers;
 }
 
 async function fetchHlsParts(masterUrl) {
   const masterText = await fetchText(masterUrl);
-  const video = await mergePlaylist(masterUrl, masterText);
+  const video = await fetchPlaylistParts(masterUrl, masterText);
   const audioUri = pickAudioUri(masterText);
   if (!audioUri) return { video, audio: null };
   const audioUrl = resolveUrl(masterUrl, audioUri);
   const audioText = await fetchText(audioUrl);
-  const audio = await mergePlaylist(audioUrl, audioText);
+  const audio = await fetchPlaylistParts(audioUrl, audioText);
   return { video, audio };
 }
 
-function blobUrl(bytes) {
-  const blob = new Blob([bytes], { type: 'video/mp4' });
-  const url = URL.createObjectURL(blob);
-  // The service worker downloads via this URL; keep it alive long enough.
-  setTimeout(() => URL.revokeObjectURL(url), 300_000);
-  return url;
+function blobUrl(parts) {
+  const blob = new Blob(parts, { type: 'video/mp4' });
+  return URL.createObjectURL(blob);
 }
 
 channel.onmessage = async (event) => {
   const data = event.data;
   if (!data || data.type !== 'hlsDownload') return;
-  const { requestId, masterUrl, filename } = data;
+  const requestId = typeof data.requestId === 'string' ? data.requestId : '';
+  if (!requestId) return;
+
+  if (!isAllowedMasterUrl(data.masterUrl) || !isSafeFilename(data.filename)) {
+    channel.postMessage({ type: 'hlsResult', requestId, error: 'invalid download request' });
+    return;
+  }
+
+  const createdUrls = [];
   try {
-    const parts = await fetchHlsParts(masterUrl);
+    const parts = await fetchHlsParts(data.masterUrl);
     const files = [];
     if (parts.audio) {
-      const base = filename.replace(/\.mp4$/i, '');
-      files.push({ url: blobUrl(parts.video), filename: `${base}_video.mp4` });
-      files.push({ url: blobUrl(parts.audio), filename: `${base}_audio.mp4` });
+      const base = data.filename.replace(/\.mp4$/i, '');
+      const videoUrl = blobUrl(parts.video);
+      createdUrls.push(videoUrl);
+      const audioUrl = blobUrl(parts.audio);
+      createdUrls.push(audioUrl);
+      files.push({ url: videoUrl, filename: `${base}_video.mp4` });
+      files.push({ url: audioUrl, filename: `${base}_audio.mp4` });
     } else {
-      files.push({ url: blobUrl(parts.video), filename });
+      const videoUrl = blobUrl(parts.video);
+      createdUrls.push(videoUrl);
+      files.push({ url: videoUrl, filename: data.filename });
     }
     channel.postMessage({ type: 'hlsResult', requestId, files });
+    for (const url of createdUrls) {
+      setTimeout(() => URL.revokeObjectURL(url), 300_000);
+    }
   } catch (error) {
+    for (const url of createdUrls) URL.revokeObjectURL(url);
     channel.postMessage({
       type: 'hlsResult',
       requestId,

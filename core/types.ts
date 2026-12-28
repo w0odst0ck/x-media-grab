@@ -21,6 +21,7 @@ export interface QueueItem {
   attempts: number;
   nextAttemptAt: number;
   lastDownloadId: number | null;
+  extraDownloadIds?: number[];
 }
 
 export interface QueueState {
