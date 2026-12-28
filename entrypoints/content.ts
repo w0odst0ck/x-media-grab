@@ -14,7 +14,31 @@ interface ClaimVideoPlansResponse {
 
 const HLS_MASTER_ID_RE = /\/(?:amplify_video|ext_tw_video)\/(\d+)\//;
 
+// A resident observer is required: the resource-timing buffer evicts early
+// entries once full (a scrolled timeline fills it fast), and cached videos
+// stop reissuing requests. The observer stream keeps the newest masters.
+let lastMasterUrl: string | null = null;
+let observer: PerformanceObserver | null = null;
+
+function startMasterObserver(): void {
+  if (observer !== null) return;
+  if (typeof PerformanceObserver === 'undefined') return;
+  try {
+    observer = new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        const name = (entry as PerformanceResourceTiming).name;
+        if (typeof name !== 'string' || !/\.m3u8/i.test(name)) continue;
+        lastMasterUrl = name;
+      }
+    });
+    observer.observe({ type: 'resource', buffered: true });
+  } catch {
+    observer = null;
+  }
+}
+
 function findMasterUrl(): string | null {
+  if (lastMasterUrl !== null) return lastMasterUrl;
   if (typeof performance === 'undefined' || typeof performance.getEntriesByType !== 'function') {
     return null;
   }
@@ -93,6 +117,10 @@ export default defineContentScript({
   async main() {
     const trigger = triggerFor('x');
     if (!trigger) return;
+
+    // Track video masters regardless of the enabled toggle: likes can arrive
+    // right after enabling, and the observer must already have the master URL.
+    startMasterObserver();
 
     let stopObserver: (() => void) | null = null;
 
