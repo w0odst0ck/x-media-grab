@@ -17,6 +17,7 @@ import {
 } from '../core/constants.ts';
 import { toDisplayList } from '../core/downloads.ts';
 import { classifyFailure } from '../core/failure.ts';
+import { mediaSubdir } from '../core/media-kind.ts';
 import { normalizeDir } from '../core/settings.ts';
 import { mergeToParts, parseSegments, pickAudioUri, pickBestVariant, resolveUrl } from '../sources/hls-merge.ts';
 import {
@@ -386,18 +387,19 @@ async function downloadOne(): Promise<void> {
     try {
       if (parts.audio) {
         const base = item.filename.replace(/\.mp4$/i, '');
+        const subdir = mediaSubdir(settings.downloadDir, item.filename);
         videoDownloadId = await startBlobDownload(
           parts.video,
-          `${settings.downloadDir}${base}_video.mp4`,
+          `${subdir}${base}_video.mp4`,
         );
         downloadId = await startBlobDownload(
           parts.audio,
-          `${settings.downloadDir}${base}_audio.mp4`,
+          `${subdir}${base}_audio.mp4`,
         );
       } else {
         downloadId = await startBlobDownload(
           parts.video,
-          `${settings.downloadDir}${item.filename}`,
+          `${mediaSubdir(settings.downloadDir, item.filename)}${item.filename}`,
         );
       }
     } catch (error) {
@@ -418,7 +420,7 @@ async function downloadOne(): Promise<void> {
     try {
       downloadId = await browser.downloads.download({
         url: finalUrl,
-        filename: `${settings.downloadDir}${item.filename}`,
+        filename: `${mediaSubdir(settings.downloadDir, item.filename)}${item.filename}`,
         conflictAction: 'uniquify',
         saveAs: false,
       });
