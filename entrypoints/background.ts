@@ -18,6 +18,7 @@ import {
 import { toDisplayList } from '../core/downloads.ts';
 import { classifyFailure } from '../core/failure.ts';
 import { normalizeDir } from '../core/settings.ts';
+import { mergeToParts, parseSegments, pickAudioUri, pickBestVariant, resolveUrl } from '../sources/hls-merge.ts';
 import {
   clearAttempt,
   dequeue,
@@ -34,6 +35,75 @@ import {
 import type { QueueState } from '../core/types.ts';
 import { isEnabled, loadSettings, loadState, saveSettings, saveState, setEnabled } from '../lib/storage.ts';
 import { downloaderFor } from '../sources/index.ts';
+
+const objectUrls = new Map<number, string>();
+
+async function fetchText(url: string): Promise<string> {
+  const response = await fetch(url, { credentials: 'omit' });
+  if (!response.ok) throw new Error(`HLS fetch failed: ${response.status}`);
+  return await response.text();
+}
+
+async function fetchBytes(url: string): Promise<ArrayBuffer> {
+  const response = await fetch(url, { credentials: 'omit' });
+  if (!response.ok) throw new Error(`HLS fetch failed: ${response.status}`);
+  return await response.arrayBuffer();
+}
+
+async function mergePlaylist(playlistUrl: string, playlistText: string): Promise<Uint8Array> {
+  const variant = pickBestVariant(playlistText);
+  const variantUrl = variant ? resolveUrl(playlistUrl, variant) : playlistUrl;
+  const variantText = variant ? await fetchText(variantUrl) : playlistText;
+  const { mapUri, segments } = parseSegments(variantText);
+  const uris = mapUri ? [mapUri, ...segments] : segments;
+  if (uris.length === 0) throw new Error('HLS playlist has no segments');
+
+  const buffers: ArrayBuffer[] = [];
+  for (const uri of uris) {
+    buffers.push(await fetchBytes(resolveUrl(variantUrl, uri)));
+  }
+  return mergeToParts(buffers);
+}
+
+interface HlsParts {
+  video: Uint8Array;
+  audio: Uint8Array | null;
+}
+
+async function fetchHlsParts(masterUrl: string): Promise<HlsParts> {
+  const masterText = await fetchText(masterUrl);
+  const video = await mergePlaylist(masterUrl, masterText);
+  const audioUri = pickAudioUri(masterText);
+  if (!audioUri) return { video, audio: null };
+
+  const audioUrl = resolveUrl(masterUrl, audioUri);
+  const audioText = await fetchText(audioUrl);
+  const audio = await mergePlaylist(audioUrl, audioText);
+  return { video, audio };
+}
+
+async function startBlobDownload(bytes: Uint8Array, filename: string): Promise<number> {
+  const copy = new Uint8Array(bytes);
+  const url = URL.createObjectURL(new Blob([copy], { type: 'video/mp4' }));
+  try {
+    const downloadId = await browser.downloads.download({
+      url,
+      filename,
+      conflictAction: 'uniquify',
+      saveAs: false,
+    });
+    objectUrls.set(downloadId, url);
+    return downloadId;
+  } catch (error) {
+    URL.revokeObjectURL(url);
+    throw error;
+  }
+}
+
+function isHlsItemSource(source: string, downloaderName: string, url: string): boolean {
+  if (!url.toLowerCase().includes('.m3u8')) return false;
+  return source === 'x' || downloaderName === 'x-video';
+}
 
 let chain: Promise<unknown> = Promise.resolve();
 
@@ -287,16 +357,54 @@ async function downloadOne(): Promise<void> {
   const settings = await loadSettings();
 
   let downloadId: number;
-  try {
-    downloadId = await browser.downloads.download({
-      url: finalUrl,
-      filename: `${settings.downloadDir}${item.filename}`,
-      conflictAction: 'uniquify',
-      saveAs: false,
-    });
-  } catch (error) {
-    await applyFailure(item.id, error instanceof Error ? error.message : 'download failed');
-    return;
+  if (
+    item.filename.toLowerCase().endsWith('.mp4') &&
+    isHlsItemSource(item.source, dl.name, finalUrl)
+  ) {
+    let parts: HlsParts;
+    try {
+      parts = await fetchHlsParts(finalUrl);
+    } catch (error) {
+      await applyFailure(
+        item.id,
+        error instanceof Error ? error.message : 'video fetch failed',
+      );
+      return;
+    }
+
+    try {
+      if (parts.audio) {
+        const base = item.filename.replace(/\.mp4$/i, '');
+        downloadId = await startBlobDownload(
+          parts.video,
+          `${settings.downloadDir}${base}_video.mp4`,
+        );
+        downloadId = await startBlobDownload(
+          parts.audio,
+          `${settings.downloadDir}${base}_audio.mp4`,
+        );
+      } else {
+        downloadId = await startBlobDownload(
+          parts.video,
+          `${settings.downloadDir}${item.filename}`,
+        );
+      }
+    } catch (error) {
+      await applyFailure(item.id, error instanceof Error ? error.message : 'download failed');
+      return;
+    }
+  } else {
+    try {
+      downloadId = await browser.downloads.download({
+        url: finalUrl,
+        filename: `${settings.downloadDir}${item.filename}`,
+        conflictAction: 'uniquify',
+        saveAs: false,
+      });
+    } catch (error) {
+      await applyFailure(item.id, error instanceof Error ? error.message : 'download failed');
+      return;
+    }
   }
 
   let saved = await saveState(markAttempt(state, item.id, downloadId));
@@ -395,6 +503,12 @@ export default defineBackground(() => {
     const current = delta.state?.current;
     if (current !== 'complete' && current !== 'interrupted') return;
 
+    const objectUrl = objectUrls.get(delta.id);
+    if (objectUrl) {
+      URL.revokeObjectURL(objectUrl);
+      objectUrls.delete(delta.id);
+    }
+
     void serialize(async () => {
       const state = await loadState();
       if (!state) return;
@@ -406,6 +520,13 @@ export default defineBackground(() => {
   browser.runtime.onMessage.addListener((message: Msg, _sender, sendResponse) => {
     void serialize(async () => {
       try {
+        if ((message as { type?: unknown }).type === 'claimVideoPlans') {
+          const masterUrl = (message as { masterUrl?: unknown }).masterUrl;
+          const valid = typeof masterUrl === 'string' && masterUrl.length > 0 ? masterUrl : null;
+          await respond(sendResponse, { plan: valid ? { masterUrl: valid } : null });
+          return;
+        }
+
         if (message.type === 'enqueue') {
           if (!(await isEnabled())) {
             await respond(sendResponse, { ok: false, reason: 'disabled' });

@@ -1,6 +1,6 @@
 import { buildFilename, isSafeId } from '../../core/guard.ts';
 import type { Downloader, MediaRef } from '../../core/types.ts';
-import { isVideoUrl, videoIdFromUrl } from './video.ts';
+import { isVideoUrl, videoIdFromUrl, xVideoDownloader as baseVideoDownloader } from './video.ts';
 
 export { isVideoUrl } from './video.ts';
 
@@ -91,6 +91,59 @@ export const xDownloader: Downloader = {
     return buildFilename(id, ext);
   },
 };
+
+const HLS_PATH_RE = /\.m3u8/i;
+const HLS_VIDEO_ID_RE = /\/(?:amplify_video|ext_tw_video)\/(\d+)\//;
+
+function parseHlsUrl(raw: string): URL | null {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:') return null;
+  if (!isFallbackHost(url.hostname)) return null;
+  if (!HLS_PATH_RE.test(url.pathname)) return null;
+  return url;
+}
+
+export function isHlsVideoUrl(raw: string): boolean {
+  return parseHlsUrl(raw) !== null;
+}
+
+export function hlsVideoIdFromUrl(raw: string): string | null {
+  const url = parseHlsUrl(raw);
+  if (!url) return null;
+  const match = HLS_VIDEO_ID_RE.exec(url.pathname);
+  const id = match?.[1];
+  if (!id || !isSafeId(id)) return null;
+  return id;
+}
+
+const baseCanHandle = baseVideoDownloader.canHandle.bind(baseVideoDownloader);
+const baseToFinalUrl = baseVideoDownloader.toFinalUrl.bind(baseVideoDownloader);
+const baseFilename = baseVideoDownloader.filename.bind(baseVideoDownloader);
+
+baseVideoDownloader.canHandle = (raw: string): boolean => {
+  return baseCanHandle(raw) || parseHlsUrl(raw) !== null;
+};
+
+baseVideoDownloader.toFinalUrl = (raw: string): string | null => {
+  const direct = baseToFinalUrl(raw);
+  if (direct) return direct;
+  return parseHlsUrl(raw) ? raw : null;
+};
+
+baseVideoDownloader.filename = (raw: string): string | null => {
+  const direct = baseFilename(raw);
+  if (direct) return direct;
+  const id = hlsVideoIdFromUrl(raw);
+  if (!id) return null;
+  return buildFilename(id, 'mp4');
+};
+
+export const xVideoDownloader: Downloader = baseVideoDownloader;
 
 export function collectMediaFromArticle(article: Element): MediaRef[] {
   const refs: MediaRef[] = [];

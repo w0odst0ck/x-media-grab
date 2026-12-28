@@ -8,6 +8,73 @@ import { triggerFor } from '../sources/index.ts';
 
 const CHUNK = 20;
 
+interface ClaimVideoPlansResponse {
+  plan?: { masterUrl?: unknown; tweetId?: unknown } | null;
+}
+
+const HLS_MASTER_ID_RE = /\/(?:amplify_video|ext_tw_video)\/(\d+)\//;
+
+function findMasterUrl(): string | null {
+  if (typeof performance === 'undefined' || typeof performance.getEntriesByType !== 'function') {
+    return null;
+  }
+  let withVariantVersion: string | null = null;
+  let anyM3u8: string | null = null;
+
+  for (const entry of performance.getEntriesByType('resource')) {
+    const name = (entry as PerformanceResourceTiming).name;
+    if (typeof name !== 'string') continue;
+    if (!/\.m3u8/i.test(name)) continue;
+    anyM3u8 = name;
+    if (name.includes('variant_version')) withVariantVersion = name;
+  }
+
+  return withVariantVersion ?? anyM3u8;
+}
+
+function videoIdFromMasterUrl(masterUrl: string): string | null {
+  const match = HLS_MASTER_ID_RE.exec(masterUrl);
+  const id = match?.[1];
+  return id && id.length > 0 ? id : null;
+}
+
+async function claimVideoPlans(): Promise<MediaRef[]> {
+  const masterUrl = findMasterUrl();
+  let response: ClaimVideoPlansResponse | undefined;
+  try {
+    response = (await browser.runtime.sendMessage({
+      type: 'claimVideoPlans',
+      masterUrl,
+    } as unknown as Msg)) as ClaimVideoPlansResponse | undefined;
+  } catch {
+    return [];
+  }
+
+  const planned = response?.plan;
+  if (!planned || typeof planned.masterUrl !== 'string' || planned.masterUrl.length === 0) {
+    return [];
+  }
+  const id = videoIdFromMasterUrl(planned.masterUrl);
+  if (!id) return [];
+  return [{ id, rawUrl: planned.masterUrl }];
+}
+
+async function sendAdd(refs: MediaRef[]): Promise<void> {
+  const claimed = await claimVideoPlans();
+  if (claimed.length === 0) {
+    await sendAll(refs);
+    return;
+  }
+  const seen = new Set(refs.map((r) => r.id));
+  const combined = [...refs];
+  for (const ref of claimed) {
+    if (seen.has(ref.id)) continue;
+    seen.add(ref.id);
+    combined.push(ref);
+  }
+  await sendAll(combined);
+}
+
 async function sendAll(refs: MediaRef[]): Promise<void> {
   for (let i = 0; i < refs.length; i += CHUNK) {
     const slice = refs.slice(i, i + CHUNK);
@@ -33,7 +100,7 @@ export default defineContentScript({
       if (stopObserver) return;
       stopObserver = trigger!.observe({
         onAdd(refs) {
-          void sendAll(refs);
+          void sendAdd(refs);
         },
         onRemove(ids) {
           void browser.runtime

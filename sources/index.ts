@@ -1,6 +1,5 @@
 import type { Downloader, MediaRef } from '../core/types.ts';
-import { collectMediaFromArticle, xDownloader } from './x/index.ts';
-import { xVideoDownloader } from './x/video.ts';
+import { collectMediaFromArticle, xDownloader, xVideoDownloader } from './x/index.ts';
 
 export interface Trigger {
   name: string;
@@ -32,7 +31,7 @@ const xTrigger: Trigger = {
       const like = target.closest('[data-testid="like"]');
       if (like) {
         const refs = mediaOf(like);
-        if (refs.length > 0) onAdd(refs);
+        onAdd(refs);
         return;
       }
 
