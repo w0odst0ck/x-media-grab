@@ -124,19 +124,9 @@ export function collectMediaFromArticle(article: Element): MediaRef[] {
     }
   }
 
-  const videoIdOf = (raw: string): string | null => {
-    const direct = videoIdFromUrl(raw);
-    if (direct) return direct;
-    let url: URL;
-    try {
-      url = new URL(raw);
-    } catch {
-      return null;
-    }
-    const segment = url.pathname.slice(url.pathname.lastIndexOf('/') + 1);
-    const id = segment.replace(/\.[a-z0-9]{2,5}$/i, '');
-    return isSafeId(id) ? id : null;
-  };
+  // Video ids must come from the strict /ext_tw_video/ path shape so the
+  // accepted urls and the extracted ids always agree.
+  const videoIdOf = (raw: string): string | null => videoIdFromUrl(raw);
 
   for (const video of article.querySelectorAll('video')) {
     if (video.closest('article') !== article) continue;

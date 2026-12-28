@@ -11,7 +11,7 @@ export const VIDEO_MEDIA_KIND_GIF = 'animated_gif';
 const TWIMG_DOMAIN = 'twimg.com';
 
 const VIDEO_PATH_PATTERN =
-  /^\/ext_tw_video\/[^/]+\/pu\/vid\/[^/]+\/\d+x\d+\/([^/]+)\.mp4$/i;
+  /^\/ext_tw_video\/[^/]+\/pu\/vid\/[^/]+\/\d+x\d+\/([^/]+)\.(mp4|webm)$/i;
 
 function isTwimgHost(hostname: string): boolean {
   return hostname === TWIMG_DOMAIN || hostname.endsWith(`.${TWIMG_DOMAIN}`);
@@ -26,7 +26,7 @@ export function isVideoUrl(raw: string): boolean {
   }
   if (url.protocol !== 'https:') return false;
   if (!isTwimgHost(url.hostname)) return false;
-  return /\.(mp4|webm)$/i.test(url.pathname);
+  return VIDEO_PATH_PATTERN.test(url.pathname);
 }
 
 export function videoIdFromUrl(raw: string): string | null {

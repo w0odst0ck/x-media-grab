@@ -47,14 +47,19 @@ test('matchVideoUrl accepts the valid example and rejects http and foreign hosts
   );
 });
 
-test('isVideoUrl detects mp4 and webm paths on twimg hosts', () => {
-  assert.equal(isVideoUrl('https://pbs.twimg.com/media/ABC.mp4?format=mp4'), true);
+test('isVideoUrl accepts only strict ext_tw_video paths on twimg hosts', () => {
   assert.equal(
-    isVideoUrl('https://video.twimg.com/ext_tw_video/1/pu/vid/x/1x1/A.mp4'),
+    isVideoUrl('https://video.twimg.com/ext_tw_video/1/pu/vid/avc1/720x1280/A.mp4'),
     true,
   );
+  assert.equal(
+    isVideoUrl('https://video.twimg.com/ext_tw_video/1/pu/vid/avc1/720x1280/B.webm'),
+    true,
+  );
+  // Photo-path mp4 suffixes must not pass: only the strict video path shape is accepted.
+  assert.equal(isVideoUrl('https://pbs.twimg.com/media/ABC.mp4?format=mp4'), false);
   assert.equal(isVideoUrl('https://pbs.twimg.com/media/ABC.jpg'), false);
-  assert.equal(isVideoUrl('http://pbs.twimg.com/media/ABC.mp4'), false);
+  assert.equal(isVideoUrl('http://video.twimg.com/ext_tw_video/1/pu/vid/x/1x1/A.mp4'), false);
 });
 
 test('VIDEO_EXT_BY_FORMAT maps video formats without gif', () => {
