@@ -36,7 +36,6 @@ import type { QueueState } from '../core/types.ts';
 import { isEnabled, loadSettings, loadState, saveSettings, saveState, setEnabled } from '../lib/storage.ts';
 import { downloaderFor } from '../sources/index.ts';
 
-const objectUrls = new Map<number, string>();
 
 async function fetchText(url: string): Promise<string> {
   const response = await fetch(url, { credentials: 'omit' });
@@ -89,22 +88,26 @@ async function fetchHlsParts(masterUrl: string): Promise<HlsParts> {
   return { video, audio };
 }
 
-async function startBlobDownload(bytes: Uint8Array, filename: string): Promise<number> {
-  const copy = new Uint8Array(bytes);
-  const url = URL.createObjectURL(new Blob([copy], { type: 'video/mp4' }));
-  try {
-    const downloadId = await browser.downloads.download({
-      url,
-      filename,
-      conflictAction: 'uniquify',
-      saveAs: false,
-    });
-    objectUrls.set(downloadId, url);
-    return downloadId;
-  } catch (error) {
-    URL.revokeObjectURL(url);
-    throw error;
+// MV3 service workers have no URL.createObjectURL, so merged bytes are served
+// to the downloads API as a base64 data URL.
+function toDataUrl(bytes: Uint8Array): string {
+  let binary = '';
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
   }
+  return `data:video/mp4;base64,${btoa(binary)}`;
+}
+
+async function startBlobDownload(bytes: Uint8Array, filename: string): Promise<number> {
+  const url = toDataUrl(bytes);
+  const downloadId = await browser.downloads.download({
+    url,
+    filename,
+    conflictAction: 'uniquify',
+    saveAs: false,
+  });
+  return downloadId;
 }
 
 function isHlsItemSource(source: string, downloaderName: string, url: string): boolean {
@@ -520,12 +523,6 @@ export default defineBackground(() => {
   browser.downloads.onChanged.addListener((delta) => {
     const current = delta.state?.current;
     if (current !== 'complete' && current !== 'interrupted') return;
-
-    const objectUrl = objectUrls.get(delta.id);
-    if (objectUrl) {
-      URL.revokeObjectURL(objectUrl);
-      objectUrls.delete(delta.id);
-    }
 
     void serialize(async () => {
       const state = await loadState();
