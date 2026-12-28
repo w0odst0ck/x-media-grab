@@ -8,17 +8,24 @@ import { triggerFor } from '../sources/index.ts';
 
 const CHUNK = 20;
 
-interface ClaimVideoPlansResponse {
-  plan?: { masterUrl?: unknown; tweetId?: unknown } | null;
+const VIDEO_ID_RE = /\/(?:amplify_video|ext_tw_video|amplify_video_thumb|ext_tw_video_thumb)\/(\d+)\//;
+
+// Keep masters keyed by the video media id in the URL. A single global "last
+// master" would attach an unrelated video to every like (an image post would
+// pull in whatever video last autoplayed on the timeline).
+const masters = new Map<string, string>();
+let observer: PerformanceObserver | null = null;
+
+function videoIdFromUrl(raw: string): string | null {
+  const match = VIDEO_ID_RE.exec(raw);
+  const id = match?.[1];
+  return id && id.length > 0 ? id : null;
 }
 
-const HLS_MASTER_ID_RE = /\/(?:amplify_video|ext_tw_video)\/(\d+)\//;
-
-// A resident observer is required: the resource-timing buffer evicts early
-// entries once full (a scrolled timeline fills it fast), and cached videos
-// stop reissuing requests. The observer stream keeps the newest masters.
-let lastMasterUrl: string | null = null;
-let observer: PerformanceObserver | null = null;
+function rememberMaster(name: string): void {
+  const id = videoIdFromUrl(name);
+  if (id) masters.set(id, name);
+}
 
 function startMasterObserver(): void {
   if (observer !== null) return;
@@ -28,74 +35,69 @@ function startMasterObserver(): void {
       for (const entry of list.getEntries()) {
         const name = (entry as PerformanceResourceTiming).name;
         if (typeof name !== 'string' || !/\.m3u8/i.test(name)) continue;
-        lastMasterUrl = name;
+        rememberMaster(name);
       }
     });
     observer.observe({ type: 'resource', buffered: true });
   } catch {
     observer = null;
   }
+  if (typeof performance !== 'undefined' && typeof performance.getEntriesByType === 'function') {
+    for (const entry of performance.getEntriesByType('resource')) {
+      const name = (entry as PerformanceResourceTiming).name;
+      if (typeof name === 'string' && /\.m3u8/i.test(name)) rememberMaster(name);
+    }
+  }
 }
 
-function findMasterUrl(): string | null {
-  if (lastMasterUrl !== null) return lastMasterUrl;
-  if (typeof performance === 'undefined' || typeof performance.getEntriesByType !== 'function') {
-    return null;
-  }
-  let withVariantVersion: string | null = null;
-  let anyM3u8: string | null = null;
+function videoIdsInArticle(article: Element | null): Set<string> {
+  const ids = new Set<string>();
+  if (!article) return ids;
 
-  for (const entry of performance.getEntriesByType('resource')) {
-    const name = (entry as PerformanceResourceTiming).name;
-    if (typeof name !== 'string') continue;
-    if (!/\.m3u8/i.test(name)) continue;
-    anyM3u8 = name;
-    if (name.includes('variant_version')) withVariantVersion = name;
+  for (const video of article.querySelectorAll('video')) {
+    const poster = (video as HTMLVideoElement).poster || video.getAttribute('poster') || '';
+    const posterId = videoIdFromUrl(poster);
+    if (posterId) ids.add(posterId);
+    const src = (video as HTMLVideoElement).src || video.getAttribute('src') || '';
+    const srcId = videoIdFromUrl(src);
+    if (srcId) ids.add(srcId);
+    for (const source of video.querySelectorAll('source[src]')) {
+      const sourceId = videoIdFromUrl(source.getAttribute('src') || '');
+      if (sourceId) ids.add(sourceId);
+    }
   }
 
-  return withVariantVersion ?? anyM3u8;
+  for (const img of article.querySelectorAll('img')) {
+    const raw =
+      (img as HTMLImageElement).currentSrc ||
+      (img as HTMLImageElement).src ||
+      img.getAttribute('src') ||
+      '';
+    const id = videoIdFromUrl(raw);
+    if (id) ids.add(id);
+  }
+
+  return ids;
 }
 
-function videoIdFromMasterUrl(masterUrl: string): string | null {
-  const match = HLS_MASTER_ID_RE.exec(masterUrl);
-  const id = match?.[1];
-  return id && id.length > 0 ? id : null;
+function masterForArticle(article: Element | null): MediaRef | null {
+  const ids = videoIdsInArticle(article);
+  for (const id of ids) {
+    const masterUrl = masters.get(id);
+    if (masterUrl) {
+      return { id, rawUrl: masterUrl };
+    }
+  }
+  return null;
 }
 
-async function claimVideoPlans(): Promise<MediaRef[]> {
-  const masterUrl = findMasterUrl();
-  let response: ClaimVideoPlansResponse | undefined;
-  try {
-    response = (await browser.runtime.sendMessage({
-      type: 'claimVideoPlans',
-      masterUrl,
-    } as unknown as Msg)) as ClaimVideoPlansResponse | undefined;
-  } catch {
-    return [];
-  }
-
-  const planned = response?.plan;
-  if (!planned || typeof planned.masterUrl !== 'string' || planned.masterUrl.length === 0) {
-    return [];
-  }
-  const id = videoIdFromMasterUrl(planned.masterUrl);
-  if (!id) return [];
-  return [{ id, rawUrl: planned.masterUrl }];
-}
-
-async function sendAdd(refs: MediaRef[]): Promise<void> {
-  const claimed = await claimVideoPlans();
-  if (claimed.length === 0) {
-    await sendAll(refs);
-    return;
-  }
-  const seen = new Set(refs.map((r) => r.id));
+async function sendAdd(refs: MediaRef[], article: Element | null): Promise<void> {
   const combined = [...refs];
-  for (const ref of claimed) {
-    if (seen.has(ref.id)) continue;
-    seen.add(ref.id);
-    combined.push(ref);
+  const video = masterForArticle(article);
+  if (video && !combined.some((r) => r.id === video.id)) {
+    combined.push(video);
   }
+  if (combined.length === 0) return;
   await sendAll(combined);
 }
 
@@ -127,8 +129,8 @@ export default defineContentScript({
     function start() {
       if (stopObserver) return;
       stopObserver = trigger!.observe({
-        onAdd(refs) {
-          void sendAdd(refs);
+        onAdd(refs, article) {
+          void sendAdd(refs, article);
         },
         onRemove(ids) {
           void browser.runtime

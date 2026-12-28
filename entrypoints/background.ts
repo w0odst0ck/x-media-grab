@@ -535,13 +535,6 @@ export default defineBackground(() => {
   browser.runtime.onMessage.addListener((message: Msg, _sender, sendResponse) => {
     void serialize(async () => {
       try {
-        if ((message as { type?: unknown }).type === 'claimVideoPlans') {
-          const masterUrl = (message as { masterUrl?: unknown }).masterUrl;
-          const valid = typeof masterUrl === 'string' && masterUrl.length > 0 ? masterUrl : null;
-          await respond(sendResponse, { plan: valid ? { masterUrl: valid } : null });
-          return;
-        }
-
         if (message.type === 'enqueue') {
           if (!(await isEnabled())) {
             await respond(sendResponse, { ok: false, reason: 'disabled' });

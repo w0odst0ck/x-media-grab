@@ -4,7 +4,7 @@ import { collectMediaFromArticle, xDownloader, xVideoDownloader } from './x/inde
 export interface Trigger {
   name: string;
   observe(handlers: {
-    onAdd: (refs: MediaRef[]) => void;
+    onAdd: (refs: MediaRef[], article: Element | null) => void;
     onRemove: (ids: string[]) => void;
   }): () => void;
 }
@@ -31,7 +31,7 @@ const xTrigger: Trigger = {
       const like = target.closest('[data-testid="like"]');
       if (like) {
         const refs = mediaOf(like);
-        onAdd(refs);
+        onAdd(refs, like.closest('article'));
         return;
       }
 
